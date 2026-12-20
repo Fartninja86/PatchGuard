@@ -116,12 +116,12 @@ fun TerminalScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Shizuku & Terminal",
+                    text = "Shizuku Terminal",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Live binder bridge, safe shell & ADB tuning scripts",
+                    text = "Direct Shizuku commands & rish tuning scripts",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -223,12 +223,12 @@ fun TerminalScreen(
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "PatchGuard Safe Shell v1.0",
+                                    text = "PatchGuard Shizuku Terminal",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Tap a quick chip above or type 'help', 'shizuku', 'device', or 'adb-script <package.name>'.",
+                                    text = "Tap a quick chip above or type 'shizuku-cmds', 'live-check <pkg>', 'dumpsys battery', or 'shizuku-script <pkg>'.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -267,7 +267,7 @@ fun TerminalScreen(
                 onValueChange = { commandInput = it },
                 placeholder = {
                     Text(
-                        text = "$ help  |  shizuku  |  adb-script <pkg>",
+                        text = "$ shizuku-cmds  |  dumpsys battery  |  live-check <pkg>",
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1
                     )
@@ -480,6 +480,13 @@ private fun TerminalOutputBlock(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(6.dp))
+            StatusPill(
+                text = displayTerminalMode(entry.mode),
+                tint = if (entry.mode == "SHIZUKU_READY") VoltLime else ElectricCyan,
+                containerColor = if (entry.mode == "SHIZUKU_READY") VoltLimeContainer else ElectricCyanContainer
+            )
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = "exit ${entry.exitCode}",
                 style = MaterialTheme.typography.labelSmall,
@@ -641,9 +648,9 @@ private fun CloudLogsSection(
                             modifier = Modifier.weight(1f)
                         )
                         StatusPill(
-                            text = log.mode,
-                            tint = ElectricCyan,
-                            containerColor = ElectricCyanContainer
+                            text = displayTerminalMode(log.mode),
+                            tint = if (log.mode == "SHIZUKU_READY") VoltLime else ElectricCyan,
+                            containerColor = if (log.mode == "SHIZUKU_READY") VoltLimeContainer else ElectricCyanContainer
                         )
                     }
                     Text(
@@ -678,6 +685,12 @@ private fun CloudLogsSection(
             }
         }
     }
+}
+
+private fun displayTerminalMode(mode: String): String = when (mode) {
+    "SHIZUKU_READY" -> "SHIZUKU"
+    "ADB_SCRIPT" -> "SCRIPT"
+    else -> "LOCAL"
 }
 
 private fun copyToClipboard(context: Context, label: String, text: String) {

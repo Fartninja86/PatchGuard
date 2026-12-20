@@ -26,12 +26,14 @@ private val SAFE_SHIZUKU_BINARIES = setOf(
 )
 
 private val SAFE_DUMPSYS_SERVICES = setOf(
-    "package", "meminfo", "activity", "batterystats", "usagestats", "gfxinfo"
+    "package", "meminfo", "activity", "batterystats", "usagestats", "gfxinfo",
+    "battery", "thermalservice", "deviceidle"
 )
 
 private val SAFE_AM_SUBCOMMANDS = setOf("get-standby-bucket", "get-current-user")
 private val SAFE_PM_SUBCOMMANDS = setOf("path", "dump")
 private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_.]+$")
+private val SHELL_META_REGEX = Regex("""[;&|`$<>]""")
 
 data class ShizukuStatus(
     val isInstalled: Boolean = false,
@@ -72,6 +74,7 @@ object ShizukuDiagnosticParsers {
 
     fun isAllowedReadOnlyCommand(args: List<String>): Boolean {
         if (args.isEmpty()) return false
+        if (args.any { SHELL_META_REGEX.containsMatchIn(it) }) return false
         val binary = args[0]
         if (binary !in SAFE_SHIZUKU_BINARIES) return false
         return when (binary) {
@@ -204,7 +207,7 @@ class ShizukuManager(private val context: Context) {
                 statusMessage = if (installed) {
                     "Shizuku is installed, but its service is not running. Start it via Wireless Debugging or ADB."
                 } else {
-                    "Shizuku app is not installed. Optional — you can still use local terminal diagnostics and ADB scripts."
+                    "Shizuku app is not installed. Optional — install Shizuku to run privileged terminal diagnostics directly on-device."
                 }
             )
             return

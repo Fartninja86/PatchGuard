@@ -251,7 +251,7 @@ fun AppDetailScreen(
                     ) {
                         Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open ADB / Shizuku Script in Terminal", maxLines = 1)
+                        Text("Open Shizuku Script in Terminal", maxLines = 1)
                     }
                 }
             }

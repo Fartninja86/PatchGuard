@@ -21,9 +21,13 @@ class ShizukuParsersTest {
     fun `allows only read-only shizuku subcommands`() {
         assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "package", "com.foo")))
         assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "meminfo", "com.foo")))
+        assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "battery")))
+        assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "thermalservice")))
+        assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "deviceidle")))
         assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("am", "get-standby-bucket", "com.foo")))
         assertTrue(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("pm", "path", "com.foo")))
 
+        assertFalse(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "package", "com.foo;id")))
         assertFalse(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("pm", "uninstall", "com.foo")))
         assertFalse(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("am", "force-stop", "com.foo")))
         assertFalse(ShizukuDiagnosticParsers.isAllowedReadOnlyCommand(listOf("dumpsys", "unknown_svc")))

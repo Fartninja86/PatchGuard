@@ -399,7 +399,7 @@ fun OverviewScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${shizukuStatus.privilegeMode} • Safe shell & ADB tuning scripts",
+                            text = "${shizukuStatus.privilegeMode} • Direct Shizuku commands & scripts",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

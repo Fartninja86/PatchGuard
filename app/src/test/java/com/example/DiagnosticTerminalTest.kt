@@ -61,14 +61,47 @@ class DiagnosticTerminalTest {
     }
 
     @Test
-    fun `generates sanitized adb optimization script`() = runTest {
-        val entry = DiagnosticTerminal.execute("adb-script com.foo;rm -rf /", device, standbyShizuku)
+    fun `generates sanitized shizuku native script without adb shell prefix`() = runTest {
+        val entry = DiagnosticTerminal.execute("shizuku-script com.foo;rm -rf /", device, standbyShizuku)
         assertEquals(0, entry.exitCode)
         assertEquals("ADB_SCRIPT", entry.mode)
         assertFalse(entry.output.contains(";"))
+        assertFalse(entry.output.contains("\nadb shell "))
         assertTrue(entry.output.contains("cmd package compile -m speed-profile -f"))
         assertTrue(entry.output.contains("am get-standby-bucket"))
         assertTrue(entry.output.contains("dumpsys meminfo"))
+        assertTrue(entry.output.contains("pm path"))
+    }
+
+    @Test
+    fun `auto strips redundant adb shell prefix and routes dumpsys via shizuku`() = runTest {
+        var capturedArgs: List<String>? = null
+        val entry = DiagnosticTerminal.execute(
+            rawCommand = "adb shell dumpsys battery",
+            deviceProfile = device,
+            shizukuStatus = readyShizuku,
+            shizukuRunner = { args ->
+                capturedArgs = args
+                Result.success("level: 85\ntemperature: 310")
+            }
+        )
+        assertEquals(0, entry.exitCode)
+        assertEquals("SHIZUKU_READY", entry.mode)
+        assertEquals(listOf("dumpsys", "battery"), capturedArgs)
+        assertTrue(entry.output.contains("Removed redundant 'adb shell' prefix"))
+        assertTrue(entry.output.contains("level: 85"))
+    }
+
+    @Test
+    fun `shizuku-cmds displays native command reference and standby dumpsys explains requirement`() = runTest {
+        val cmdsEntry = DiagnosticTerminal.execute("shizuku-cmds", device, readyShizuku)
+        assertEquals(0, cmdsEntry.exitCode)
+        assertTrue(cmdsEntry.output.contains("dumpsys thermalservice"))
+        assertTrue(cmdsEntry.output.contains("cmd package compile -m speed-profile -f"))
+
+        val standbyDumpsys = DiagnosticTerminal.execute("dumpsys battery", device, standbyShizuku)
+        assertEquals(1, standbyDumpsys.exitCode)
+        assertTrue(standbyDumpsys.output.contains("requires an active Shizuku connection"))
     }
 
     @Test

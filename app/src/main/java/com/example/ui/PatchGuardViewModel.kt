@@ -417,7 +417,8 @@ class PatchGuardViewModel(
                     rawCommand = trimmed,
                     deviceProfile = _deviceProfile.value,
                     shizukuStatus = shizukuManager.status.value,
-                    liveAppInspector = { pkg -> shizukuManager.inspectAppLive(pkg) }
+                    liveAppInspector = { pkg -> shizukuManager.inspectAppLive(pkg) },
+                    shizukuRunner = { args -> shizukuManager.runReadOnlyCommand(args) }
                 )
                 _terminalEntries.value = _terminalEntries.value + entry
             } catch (e: CancellationException) {
@@ -467,7 +468,7 @@ class PatchGuardViewModel(
     fun openTerminalWithAdbScript(packageName: String) {
         _selectedApp.value = null
         _activeTab.value = AppTab.TERMINAL
-        runTerminalCommand("adb-script $packageName")
+        runTerminalCommand("shizuku-script $packageName")
     }
 
     fun openTerminalWithLiveCheck(packageName: String) {
