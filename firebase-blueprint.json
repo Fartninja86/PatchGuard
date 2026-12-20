@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "PatchProfile": {
+      "title": "PatchProfile",
+      "description": "Device-tailored AI safety, compatibility, and optimization audit report saved per user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "packageName": {
+          "type": "string",
+          "description": "Android package identifier of the inspected app."
+        },
+        "appName": {
+          "type": "string",
+          "description": "Display label of the inspected app."
+        },
+        "versionName": {
+          "type": "string",
+          "description": "Version string of the inspected app."
+        },
+        "overallScore": {
+          "type": "integer",
+          "description": "AI safety and optimization score between 0 and 100."
+        },
+        "safetyVerdict": {
+          "type": "string",
+          "description": "Concise safety verdict label."
+        },
+        "stabilityEstimate": {
+          "type": "string",
+          "description": "Estimated stability impact summary."
+        },
+        "performanceEstimate": {
+          "type": "string",
+          "description": "Estimated speed or battery impact summary."
+        },
+        "executiveSummary": {
+          "type": "string",
+          "description": "Executive audit summary tailored to the user device."
+        },
+        "deviceCompatibilityNote": {
+          "type": "string",
+          "description": "Hardware, ABI, RAM, and SDK compatibility note."
+        },
+        "riskFlags": {
+          "type": "array",
+          "description": "Bounded list of safety or compatibility risk strings (max 20)."
+        },
+        "actions": {
+          "type": "array",
+          "description": "Bounded list of safe optimization action maps (max 15)."
+        },
+        "configSpecJson": {
+          "type": "string",
+          "description": "Exportable safe JSON tuning configuration text."
+        },
+        "deviceSummary": {
+          "type": "string",
+          "description": "Compact summary of device model and API level."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (clients write FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp (clients write FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "packageName",
+        "appName",
+        "versionName",
+        "overallScore",
+        "safetyVerdict",
+        "stabilityEstimate",
+        "performanceEstimate",
+        "executiveSummary",
+        "deviceCompatibilityNote",
+        "riskFlags",
+        "actions",
+        "configSpecJson",
+        "deviceSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TerminalLog": {
+      "title": "TerminalLog",
+      "description": "Saved safe diagnostic terminal or Shizuku session command log per user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "command": {
+          "type": "string",
+          "description": "Executed safe diagnostic command or generated ADB/Shizuku script."
+        },
+        "output": {
+          "type": "string",
+          "description": "Captured stdout/stderr output or script guidance text."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["LOCAL_SHELL", "SHIZUKU_READY", "ADB_SCRIPT"],
+          "description": "Execution or generation mode."
+        },
+        "exitCode": {
+          "type": "integer",
+          "description": "Command exit status code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (clients write FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "command",
+        "output",
+        "mode",
+        "exitCode",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/PatchProfile" },
+      "description": "Per-user synced AI audit and optimization profiles."
+    },
+    "/users/{userId}/terminal_logs/{logId}": {
+      "schema": { "$ref": "#/entities/TerminalLog" },
+      "description": "Per-user saved diagnostic terminal and Shizuku script logs."
+    }
+  }
+}

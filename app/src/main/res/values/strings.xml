@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">PatchGuard</string>
+    <string name="tagline">Device-Tailored App Safety &amp; Tuning</string>
+
+    <string name="nav_overview">Overview</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_advisor">AI Advisor</string>
+    <string name="nav_profiles">Profiles</string>
+
+    <string name="action_scan_apps">Scan Installed Apps</string>
+    <string name="action_import_apk">Import APK File</string>
+    <string name="action_run_ai_audit">Run AI Safety Audit</string>
+    <string name="action_open_store">Open Store Update</string>
+    <string name="action_open_settings">App Settings</string>
+    <string name="action_export_spec">Export Patch Spec</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_back">Back</string>
+    <string name="action_send">Send</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_clear_chat">Clear chat</string>
+
+    <string name="search_apps_hint">Search apps or package name…</string>
+    <string name="advisor_input_hint">Ask about stability, battery, permissions, or custom tuning…</string>
+    <string name="compliance_banner_title">Safe Non-Root Mode</string>
+    <string name="compliance_banner_body">Android protects signed apps from in-place binary patching. PatchGuard inspects APKs, checks compatibility for this device, and generates safe AI-guided tuning specs and official update links.</string>
+
+    <string name="empty_profiles_title">No Saved Profiles Yet</string>
+    <string name="empty_profiles_body">Inspect an app or import a local APK file, then run an AI safety &amp; stability audit to save a device-tailored profile.</string>
+    <string name="empty_apps_title">No Matching Apps</string>
+    <string name="empty_apps_body">Try clearing your search filter or import a local APK file to inspect directly.</string>
+
+    <string name="cd_hero_banner">Precision diagnostics shield banner</string>
+    <string name="cd_advisor_illustration">AI optimization advisor illustration</string>
+    <string name="cd_app_icon">Application icon</string>
+</resources>

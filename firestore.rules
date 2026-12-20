@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidServerTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidPatchProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 200 &&
+             data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 120 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 60 &&
+             data.overallScore is int && data.overallScore >= 0 && data.overallScore <= 100 &&
+             data.safetyVerdict is string && data.safetyVerdict.size() >= 1 && data.safetyVerdict.size() <= 60 &&
+             data.stabilityEstimate is string && data.stabilityEstimate.size() <= 120 &&
+             data.performanceEstimate is string && data.performanceEstimate.size() <= 120 &&
+             data.executiveSummary is string && data.executiveSummary.size() <= 2000 &&
+             data.deviceCompatibilityNote is string && data.deviceCompatibilityNote.size() <= 1000 &&
+             data.riskFlags is list && data.riskFlags.size() <= 20 &&
+               (data.riskFlags.size() == 0 || data.riskFlags[0] is string) &&
+             data.actions is list && data.actions.size() <= 15 &&
+               (data.actions.size() == 0 || data.actions[0] is map) &&
+             data.configSpecJson is string && data.configSpecJson.size() <= 12000 &&
+             data.deviceSummary is string && data.deviceSummary.size() <= 300;
+    }
+
+    function isValidTerminalLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.command is string && data.command.size() >= 1 && data.command.size() <= 500 &&
+             data.output is string && data.output.size() <= 16000 &&
+             data.mode in ['LOCAL_SHELL', 'SHIZUKU_READY', 'ADB_SCRIPT'] &&
+             data.exitCode is int && data.exitCode >= -9999 && data.exitCode <= 9999;
+    }
+
+    // --- User-Scoped Synced Audit Profiles ---
+    match /users/{userId}/profiles/{profileId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(profileId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(profileId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'packageName', 'appName', 'versionName',
+                         'overallScore', 'safetyVerdict', 'stabilityEstimate',
+                         'performanceEstimate', 'executiveSummary',
+                         'deviceCompatibilityNote', 'riskFlags', 'actions',
+                         'configSpecJson', 'deviceSummary', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'packageName', 'appName', 'versionName',
+                         'overallScore', 'safetyVerdict', 'stabilityEstimate',
+                         'performanceEstimate', 'executiveSummary',
+                         'deviceCompatibilityNote', 'riskFlags', 'actions',
+                         'configSpecJson', 'deviceSummary', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPatchProfile(incoming(), userId) &&
+                       isValidServerTimestamp(incoming().createdAt) &&
+                       isValidServerTimestamp(incoming().updatedAt);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(profileId) &&
+                       isValidPatchProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().packageName == existing().packageName &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'appName', 'versionName', 'overallScore', 'safetyVerdict',
+                         'stabilityEstimate', 'performanceEstimate',
+                         'executiveSummary', 'deviceCompatibilityNote',
+                         'riskFlags', 'actions', 'configSpecJson',
+                         'deviceSummary', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(profileId);
+    }
+
+    // --- User-Scoped Diagnostic Terminal & Shizuku Logs ---
+    match /users/{userId}/terminal_logs/{logId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(logId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'command', 'output', 'mode', 'exitCode', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'command', 'output', 'mode', 'exitCode', 'createdAt'
+                       ]) &&
+                       isValidTerminalLog(incoming(), userId) &&
+                       isValidServerTimestamp(incoming().createdAt);
+
+      // Terminal logs are immutable records; delete only
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(logId);
+    }
+  }
+}
