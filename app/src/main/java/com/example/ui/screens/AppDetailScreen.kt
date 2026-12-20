@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -50,10 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.ShizukuStatus
 import com.example.model.AiAuditReport
+import com.example.model.AuditSnapshot
 import com.example.model.AuditUiState
 import com.example.model.DeviceProfile
 import com.example.model.InspectedApp
+import com.example.model.LiveDiagUiState
 import com.example.ui.components.AppBadgeIcon
 import com.example.ui.components.RiskBadge
 import com.example.ui.components.ScoreGauge
@@ -71,14 +76,23 @@ import com.example.ui.theme.VoltLimeContainer
 fun AppDetailScreen(
     app: InspectedApp,
     deviceProfile: DeviceProfile,
+    shizukuStatus: ShizukuStatus,
+    liveDiagState: LiveDiagUiState,
     auditState: AuditUiState,
+    auditHistory: List<AuditSnapshot>,
+    canRemoveImportedApk: Boolean,
     onBack: () -> Unit,
     onRunAiAudit: () -> Unit,
+    onRunLiveShizukuCheck: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStore: () -> Unit,
-    onExportSpec: (String, String) -> Unit,
+    onRemoveImportedApk: (String) -> Unit,
+    onExportJson: (String, String) -> Unit,
+    onExportMarkdown: (AiAuditReport, String, AuditSnapshot?) -> Unit,
+    onExportScript: (String, String, AiAuditReport?) -> Unit,
     onAskAdvisorFollowUp: (String) -> Unit,
     onOpenTerminalScript: (String) -> Unit,
+    onOpenTerminalLiveCheck: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -121,6 +135,18 @@ fun AppDetailScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (canRemoveImportedApk) {
+                IconButton(
+                    onClick = { onRemoveImportedApk(app.packageName) },
+                    modifier = Modifier.testTag("detail_remove_apk_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Remove imported APK",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             RiskBadge(riskLevel = app.riskLevel, modifier = Modifier.padding(end = 8.dp))
         }
@@ -299,7 +325,17 @@ fun AppDetailScreen(
                     item {
                         AiAuditReportSection(
                             report = auditState.report,
-                            onExportSpec = { onExportSpec(app.appName, auditState.report.configSpecJson) },
+                            onExportJson = { onExportJson(app.appName, auditState.report.configSpecJson) },
+                            onExportMarkdown = {
+                                onExportMarkdown(
+                                    auditState.report,
+                                    app.versionName,
+                                    auditHistory.getOrNull(1)
+                                )
+                            },
+                            onExportScript = {
+                                onExportScript(app.appName, app.packageName, auditState.report)
+                            },
                             onFollowUp = {
                                 onAskAdvisorFollowUp(
                                     "Give me a step-by-step non-root stability and battery tuning checklist for ${app.appName} (${app.packageName}) on my ${deviceProfile.displayName}."
@@ -309,6 +345,23 @@ fun AppDetailScreen(
                     }
                 }
                 else -> Unit
+            }
+
+            // Versioned Audit Score History & Diff
+            if (auditHistory.isNotEmpty()) {
+                item {
+                    AuditHistoryCard(history = auditHistory)
+                }
+            }
+
+            // Live Read-Only Shizuku Diagnostics
+            item {
+                LiveShizukuCard(
+                    shizukuStatus = shizukuStatus,
+                    liveDiagState = liveDiagState,
+                    onRunLiveCheck = onRunLiveShizukuCheck,
+                    onOpenTerminalCheck = { onOpenTerminalLiveCheck(app.packageName) }
+                )
             }
 
             // Technical Metrics Card
@@ -470,7 +523,9 @@ fun AppDetailScreen(
 @Composable
 private fun AiAuditReportSection(
     report: AiAuditReport,
-    onExportSpec: () -> Unit,
+    onExportJson: () -> Unit,
+    onExportMarkdown: () -> Unit,
+    onExportScript: () -> Unit,
     onFollowUp: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -664,33 +719,56 @@ private fun AiAuditReportSection(
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = onExportSpec,
+                        onClick = onExportJson,
                         modifier = Modifier
-                            .weight(1f)
                             .height(48.dp)
                             .testTag("export_spec_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_export_spec), maxLines = 1)
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("JSON", maxLines = 1)
                     }
-                    Button(
-                        onClick = onFollowUp,
+                    OutlinedButton(
+                        onClick = onExportMarkdown,
                         modifier = Modifier
-                            .weight(1f)
                             .height(48.dp)
-                            .testTag("advisor_followup_button"),
+                            .testTag("export_md_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ask AI", maxLines = 1)
+                        Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(".md", maxLines = 1)
                     }
+                    OutlinedButton(
+                        onClick = onExportScript,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_sh_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(".sh", maxLines = 1)
+                    }
+                }
+                Button(
+                    onClick = onFollowUp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("advisor_followup_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ask AI Advisor", maxLines = 1)
                 }
             }
         }

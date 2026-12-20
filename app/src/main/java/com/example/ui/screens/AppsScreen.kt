@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -29,8 +31,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,26 +42,41 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AiAuditReport
 import com.example.model.AppFilter
+import com.example.model.BatchAuditState
 import com.example.model.InspectedApp
+import com.example.model.RiskLevel
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.ElectricCyanContainer
 
 @Composable
 fun AppsScreen(
+    allApps: List<InspectedApp>,
     apps: List<InspectedApp>,
     savedProfiles: List<AiAuditReport>,
     searchQuery: String,
     activeFilter: AppFilter,
     isScanning: Boolean,
+    batchAuditState: BatchAuditState,
     onSearchChange: (String) -> Unit,
     onFilterSelect: (AppFilter) -> Unit,
     onRefreshClick: () -> Unit,
     onImportApkClick: () -> Unit,
+    onStartBatchAudit: (onlyNeedsReview: Boolean) -> Unit,
+    onCancelBatchAudit: () -> Unit,
     onAppClick: (InspectedApp) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val auditedPkgs = savedProfiles.map { it.packageName }.toSet()
+    val unauditedCount = allApps.count { it.packageName !in auditedPkgs }
+    val unauditedReviewCount = allApps.count {
+        it.riskLevel != RiskLevel.SAFE && it.packageName !in auditedPkgs
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         // Header + actions
         Row(
@@ -108,6 +127,20 @@ fun AppsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        // Batch Audit Queue Card
+        if (batchAuditState.isRunning || unauditedCount > 0) {
+            BatchAuditCard(
+                state = batchAuditState,
+                unauditedCount = unauditedCount,
+                unauditedReviewCount = unauditedReviewCount,
+                onStartReviewOnly = { onStartBatchAudit(true) },
+                onStartAll = { onStartBatchAudit(false) },
+                onCancel = onCancelBatchAudit,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
             Spacer(modifier = Modifier.height(6.dp))
         }
@@ -233,11 +266,130 @@ fun AppsScreen(
                 items(apps, key = { it.packageName }) { app ->
                     AppSummaryRow(
                         app = app,
-                        hasSavedAudit = savedProfiles.any { it.packageName == app.packageName },
+                        hasSavedAudit = app.packageName in auditedPkgs,
                         onClick = { onAppClick(app) }
                     )
                 }
                 item { Spacer(modifier = Modifier.height(8.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchAuditCard(
+    state: BatchAuditState,
+    unauditedCount: Int,
+    unauditedReviewCount: Int,
+    onStartReviewOnly: () -> Unit,
+    onStartAll: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("batch_audit_card"),
+        color = ElectricCyanContainer.copy(alpha = 0.36f),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .border(
+                    width = 1.dp,
+                    color = ElectricCyan.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.isRunning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auditing ${state.completedCount + state.failedCount + 1}/${state.totalCount}: ${state.currentAppName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${state.completedCount} saved" + if (state.failedCount > 0) " • ${state.failedCount} failed" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("batch_audit_cancel_button")
+                    ) {
+                        Text("Stop")
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { state.progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = ElectricCyan
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Batch AI Audit Queue",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "$unauditedCount unaudited (runs up to 8 per batch)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (unauditedReviewCount > 0) {
+                        Button(
+                            onClick = onStartReviewOnly,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("batch_audit_review_button")
+                        ) {
+                            Text("Review ($unauditedReviewCount)", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onStartAll,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("batch_audit_all_button")
+                    ) {
+                        Text("Audit Next ${unauditedCount.coerceAtMost(8)}", maxLines = 1)
+                    }
+                }
             }
         }
     }

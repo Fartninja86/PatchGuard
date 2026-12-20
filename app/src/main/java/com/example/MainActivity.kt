@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -143,13 +144,19 @@ private fun PatchGuardApp(
     val allApps by viewModel.allApps.collectAsStateWithLifecycle()
     val filteredApps by viewModel.filteredApps.collectAsStateWithLifecycle()
     val savedProfiles by viewModel.savedProfiles.collectAsStateWithLifecycle()
+    val profileItems by viewModel.profileItems.collectAsStateWithLifecycle()
+    val localOnlyCount by viewModel.localOnlyCount.collectAsStateWithLifecycle()
+    val isSyncingCloud by viewModel.isSyncingCloud.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val activeFilter by viewModel.activeFilter.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val batchAuditState by viewModel.batchAuditState.collectAsStateWithLifecycle()
     val selectedApp by viewModel.selectedApp.collectAsStateWithLifecycle()
     val auditState by viewModel.auditState.collectAsStateWithLifecycle()
+    val selectedAppHistory by viewModel.selectedAppHistory.collectAsStateWithLifecycle()
+    val liveDiagState by viewModel.liveDiagState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    val pendingExport by viewModel.pendingExportSpec.collectAsStateWithLifecycle()
+    val pendingExport by viewModel.pendingExport.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatBusy by viewModel.isChatBusy.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
@@ -166,15 +173,16 @@ private fun PatchGuardApp(
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri: Uri? ->
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
         val pending = viewModel.consumePendingExport()
-        if (uri != null && pending != null) {
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null && pending != null) {
             try {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(pending.second.toByteArray(Charsets.UTF_8))
+                    out.write(pending.content.toByteArray(Charsets.UTF_8))
                 }
-                viewModel.notifyExportResult(true, "Exported ${pending.first}")
+                viewModel.notifyExportResult(true, "Exported ${pending.fileName}")
             } catch (e: Exception) {
                 viewModel.notifyExportResult(false, e.localizedMessage ?: "write error")
             }
@@ -182,8 +190,13 @@ private fun PatchGuardApp(
     }
 
     LaunchedEffect(pendingExport) {
-        pendingExport?.let { (fileName, _) ->
-            exportLauncher.launch(fileName)
+        pendingExport?.let { req ->
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = req.mimeType
+                putExtra(Intent.EXTRA_TITLE, req.fileName)
+            }
+            exportLauncher.launch(intent)
         }
     }
 
@@ -263,14 +276,24 @@ private fun PatchGuardApp(
                         AppDetailScreen(
                             app = appDetail,
                             deviceProfile = deviceProfile,
+                            shizukuStatus = shizukuStatus,
+                            liveDiagState = liveDiagState,
                             auditState = auditState,
+                            auditHistory = selectedAppHistory,
+                            canRemoveImportedApk = appDetail.isImportedApk &&
+                                allApps.any { it.packageName == appDetail.packageName && it.isImportedApk },
                             onBack = viewModel::closeAppDetail,
                             onRunAiAudit = viewModel::runAiAuditForSelected,
+                            onRunLiveShizukuCheck = viewModel::runLiveShizukuCheckForSelected,
                             onOpenSettings = { openAppSettings(context, appDetail.packageName) },
                             onOpenStore = { openStoreListing(context, appDetail.packageName) },
-                            onExportSpec = viewModel::requestExportSpec,
+                            onRemoveImportedApk = viewModel::removeImportedApk,
+                            onExportJson = viewModel::requestExportJson,
+                            onExportMarkdown = viewModel::requestExportMarkdown,
+                            onExportScript = viewModel::requestExportShellScript,
                             onAskAdvisorFollowUp = viewModel::askAdvisorAboutSelected,
                             onOpenTerminalScript = viewModel::openTerminalWithAdbScript,
+                            onOpenTerminalLiveCheck = viewModel::openTerminalWithLiveCheck,
                             modifier = contentModifier
                         )
                     } else {
@@ -293,15 +316,19 @@ private fun PatchGuardApp(
                                 modifier = contentModifier
                             )
                             AppTab.APPS -> AppsScreen(
+                                allApps = allApps,
                                 apps = filteredApps,
                                 savedProfiles = savedProfiles,
                                 searchQuery = searchQuery,
                                 activeFilter = activeFilter,
                                 isScanning = isScanning,
+                                batchAuditState = batchAuditState,
                                 onSearchChange = viewModel::updateSearchQuery,
                                 onFilterSelect = viewModel::selectFilter,
                                 onRefreshClick = viewModel::refreshScan,
                                 onImportApkClick = openApkPicker,
+                                onStartBatchAudit = viewModel::startBatchAudit,
+                                onCancelBatchAudit = viewModel::cancelBatchAudit,
                                 onAppClick = viewModel::openAppDetail,
                                 modifier = contentModifier
                             )
@@ -333,11 +360,24 @@ private fun PatchGuardApp(
                                 modifier = contentModifier
                             )
                             AppTab.PROFILES -> ProfilesScreen(
-                                profiles = savedProfiles,
+                                profileItems = profileItems,
                                 isCloudSignedIn = viewModel.isCloudSignedIn,
+                                localOnlyCount = localOnlyCount,
+                                isSyncingCloud = isSyncingCloud,
                                 onSignInClick = onSignIn,
+                                onSyncLocalToCloud = { viewModel.syncLocalProfilesToCloud(silentIfEmpty = false) },
                                 onOpenProfile = viewModel::openProfileReport,
-                                onExportSpec = viewModel::requestExportSpec,
+                                onExportJson = viewModel::requestExportJson,
+                                onExportMarkdown = { item ->
+                                    viewModel.requestExportMarkdown(item.report, item.versionName)
+                                },
+                                onExportScript = { item ->
+                                    viewModel.requestExportShellScript(
+                                        appName = item.report.appName,
+                                        packageName = item.report.packageName,
+                                        report = item.report
+                                    )
+                                },
                                 onDeleteProfile = viewModel::deleteProfile,
                                 onBrowseAppsClick = { viewModel.selectTab(AppTab.APPS) },
                                 modifier = contentModifier

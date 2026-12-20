@@ -147,3 +147,54 @@ sealed interface AuditUiState {
     data class Success(val report: AiAuditReport) : AuditUiState
     data class Error(val message: String) : AuditUiState
 }
+
+enum class ProfileSyncStatus(val label: String) {
+    LOCAL_ONLY("LOCAL"),
+    SYNCED("SYNCED")
+}
+
+data class LocalProfileRecord(
+    val report: AiAuditReport,
+    val versionName: String,
+    val deviceSummary: String
+)
+
+data class ProfileListItem(
+    val report: AiAuditReport,
+    val syncStatus: ProfileSyncStatus,
+    val versionName: String,
+    val historyCount: Int
+)
+
+data class AuditSnapshot(
+    val id: Long,
+    val report: AiAuditReport,
+    val versionName: String,
+    val deviceSummary: String,
+    val createdAtMillis: Long
+)
+
+data class BatchAuditState(
+    val isRunning: Boolean = false,
+    val totalCount: Int = 0,
+    val completedCount: Int = 0,
+    val failedCount: Int = 0,
+    val currentAppName: String = "",
+    val lastError: String? = null
+) {
+    val progressFraction: Float
+        get() = if (totalCount <= 0) 0f else (completedCount + failedCount).toFloat() / totalCount.toFloat()
+}
+
+data class ExportRequest(
+    val fileName: String,
+    val content: String,
+    val mimeType: String
+)
+
+sealed interface LiveDiagUiState {
+    data object Idle : LiveDiagUiState
+    data object Loading : LiveDiagUiState
+    data class Success(val diagnostics: com.example.data.LiveAppDiagnostics) : LiveDiagUiState
+    data class Error(val message: String) : LiveDiagUiState
+}

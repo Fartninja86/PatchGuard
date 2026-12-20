@@ -9,7 +9,9 @@ import com.example.data.AiAdvisorRepository
 import com.example.data.AppInspector
 import com.example.data.DeviceProfiler
 import com.example.data.DiagnosticTerminal
+import com.example.data.ImportedApkRepository
 import com.example.data.PatchProfileRepository
+import com.example.data.ReportExporter
 import com.example.data.ShizukuManager
 import com.example.data.ShizukuStatus
 import com.example.data.TerminalEntry
@@ -19,29 +21,85 @@ import com.example.data.local.PatchGuardDatabase
 import com.example.model.AiAuditReport
 import com.example.model.AppFilter
 import com.example.model.AppTab
+import com.example.model.AuditSnapshot
 import com.example.model.AuditUiState
+import com.example.model.BatchAuditState
 import com.example.model.ChatMessage
 import com.example.model.DeviceProfile
+import com.example.model.ExportRequest
 import com.example.model.InspectedApp
+import com.example.model.LiveDiagUiState
+import com.example.model.LocalProfileRecord
+import com.example.model.ProfileListItem
+import com.example.model.ProfileSyncStatus
 import com.example.model.RiskLevel
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 private const val TAG = "PatchGuardVM"
 
+/**
+ * Merges Room local records, optional Firestore cloud records, and history snapshot counts
+ * into a sorted list with accurate LOCAL vs SYNCED badges.
+ */
+internal fun computeProfileItems(
+    localRecords: List<LocalProfileRecord>,
+    cloudReports: List<AiAuditReport>,
+    historyCounts: Map<String, Int>,
+    isCloudSignedIn: Boolean
+): List<ProfileListItem> {
+    val cloudByPkg = cloudReports.associateBy { it.packageName }
+    val localByPkg = localRecords.associateBy { it.report.packageName }
+    val allPkgs = linkedSetOf<String>().apply {
+        addAll(localByPkg.keys)
+        addAll(cloudByPkg.keys)
+    }
+
+    return allPkgs.map { pkg ->
+        val localRec = localByPkg[pkg]
+        val cloudRep = cloudByPkg[pkg]
+        val chosenReport = when {
+            cloudRep != null && localRec != null ->
+                if (localRec.report.generatedAtMillis > cloudRep.generatedAtMillis) localRec.report else cloudRep
+            cloudRep != null -> cloudRep
+            else -> localRec!!.report
+        }
+        val status = when {
+            !isCloudSignedIn -> ProfileSyncStatus.LOCAL_ONLY
+            cloudRep == null -> ProfileSyncStatus.LOCAL_ONLY
+            localRec != null && localRec.report.generatedAtMillis > cloudRep.generatedAtMillis + 5_000L ->
+                ProfileSyncStatus.LOCAL_ONLY
+            else -> ProfileSyncStatus.SYNCED
+        }
+        ProfileListItem(
+            report = chosenReport,
+            syncStatus = status,
+            versionName = localRec?.versionName?.ifBlank { "1.0" } ?: "Synced",
+            historyCount = historyCounts[pkg] ?: 0
+        )
+    }.sortedByDescending { it.report.generatedAtMillis }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class PatchGuardViewModel(
     private val appContext: Context,
     private val currentUserId: String?
@@ -49,9 +107,12 @@ class PatchGuardViewModel(
 
     val isCloudSignedIn: Boolean = !currentUserId.isNullOrBlank()
 
+    private val database = PatchGuardDatabase.getInstance(appContext)
     private val localProfileRepository = PatchProfileRepository(
-        PatchGuardDatabase.getInstance(appContext).patchProfileDao()
+        dao = database.patchProfileDao(),
+        historyDao = database.auditHistoryDao()
     )
+    private val importedApkRepository = ImportedApkRepository(database.importedApkDao())
     private val cloudRepository = CloudSyncRepository(appContext)
     private val aiRepository = AiAdvisorRepository()
     private val shizukuManager = ShizukuManager(appContext)
@@ -65,7 +126,12 @@ class PatchGuardViewModel(
     val deviceProfile: StateFlow<DeviceProfile> = _deviceProfile.asStateFlow()
 
     private val _installedApps = MutableStateFlow<List<InspectedApp>>(emptyList())
-    private val _importedApks = MutableStateFlow<List<InspectedApp>>(emptyList())
+    private val persistedImportedApks: StateFlow<List<InspectedApp>> =
+        importedApkRepository.allImportedApks.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -82,11 +148,22 @@ class PatchGuardViewModel(
     private val _auditState = MutableStateFlow<AuditUiState>(AuditUiState.Idle)
     val auditState: StateFlow<AuditUiState> = _auditState.asStateFlow()
 
+    private val _liveDiagState = MutableStateFlow<LiveDiagUiState>(LiveDiagUiState.Idle)
+    val liveDiagState: StateFlow<LiveDiagUiState> = _liveDiagState.asStateFlow()
+
+    private val _batchAuditState = MutableStateFlow(BatchAuditState())
+    val batchAuditState: StateFlow<BatchAuditState> = _batchAuditState.asStateFlow()
+    private var batchAuditJob: Job? = null
+
+    private val _isSyncingCloud = MutableStateFlow(false)
+    val isSyncingCloud: StateFlow<Boolean> = _isSyncingCloud.asStateFlow()
+    private var autoBackfillAttempted = false
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private val _pendingExportSpec = MutableStateFlow<Pair<String, String>?>(null)
-    val pendingExportSpec: StateFlow<Pair<String, String>?> = _pendingExportSpec.asStateFlow()
+    private val _pendingExport = MutableStateFlow<ExportRequest?>(null)
+    val pendingExport: StateFlow<ExportRequest?> = _pendingExport.asStateFlow()
 
     // Terminal state
     private val _terminalEntries = MutableStateFlow<List<TerminalEntry>>(emptyList())
@@ -106,11 +183,18 @@ class PatchGuardViewModel(
     private val _chatError = MutableStateFlow<String?>(null)
     val chatError: StateFlow<String?> = _chatError.asStateFlow()
 
-    private val localProfiles: StateFlow<List<AiAuditReport>> = localProfileRepository.allProfiles
-        .stateIn(
+    private val localRecords: StateFlow<List<LocalProfileRecord>> =
+        localProfileRepository.allLocalRecords.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
+        )
+
+    private val historyCounts: StateFlow<Map<String, Int>> =
+        localProfileRepository.observeHistoryCounts().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyMap()
         )
 
     private val cloudProfiles: StateFlow<List<AiAuditReport>> = if (isCloudSignedIn) {
@@ -138,19 +222,44 @@ class PatchGuardViewModel(
             )
     }
 
-    val savedProfiles: StateFlow<List<AiAuditReport>> = combine(
+    val profileItems: StateFlow<List<ProfileListItem>> = combine(
+        localRecords,
         cloudProfiles,
-        localProfiles
-    ) { cloud, local ->
-        val merged = linkedMapOf<String, AiAuditReport>()
-        local.forEach { merged[it.packageName] = it }
-        cloud.forEach { merged[it.packageName] = it }
-        merged.values.sortedByDescending { it.generatedAtMillis }
+        historyCounts
+    ) { local, cloud, counts ->
+        computeProfileItems(local, cloud, counts, isCloudSignedIn)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
         initialValue = emptyList()
     )
+
+    val savedProfiles: StateFlow<List<AiAuditReport>> = profileItems
+        .map { items -> items.map { it.report } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val localOnlyCount: StateFlow<Int> = profileItems
+        .map { items -> items.count { it.syncStatus == ProfileSyncStatus.LOCAL_ONLY } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = 0
+        )
+
+    val selectedAppHistory: StateFlow<List<AuditSnapshot>> = _selectedApp
+        .flatMapLatest { app ->
+            if (app == null) flowOf(emptyList())
+            else localProfileRepository.observeHistory(app.packageName)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
 
     val cloudTerminalLogs: StateFlow<List<CloudTerminalLog>> = if (isCloudSignedIn) {
         cloudRepository.observeTerminalLogs()
@@ -177,10 +286,11 @@ class PatchGuardViewModel(
     }
 
     val allApps: StateFlow<List<InspectedApp>> = combine(
-        _importedApks,
+        persistedImportedApks,
         _installedApps
     ) { imported, installed ->
-        imported + installed
+        val importedPkgs = imported.map { it.packageName }.toSet()
+        imported + installed.filterNot { it.packageName in importedPkgs }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -215,9 +325,26 @@ class PatchGuardViewModel(
         shizukuManager.startListening()
         refreshScan()
         runTerminalCommand("shizuku")
+        if (isCloudSignedIn && !autoBackfillAttempted) {
+            autoBackfillAttempted = true
+            viewModelScope.launch {
+                // Give Firestore snapshot listener a brief moment to emit existing cloud docs
+                delay(1200L)
+                val local = localProfileRepository.allLocalRecords.first()
+                val cloudByPkg = cloudProfiles.value.associateBy { it.packageName }
+                val unsynced = local.filter { rec ->
+                    val existing = cloudByPkg[rec.report.packageName]
+                    existing == null || rec.report.generatedAtMillis > existing.generatedAtMillis + 5_000L
+                }
+                if (unsynced.isNotEmpty()) {
+                    syncLocalProfilesToCloud(silentIfEmpty = true)
+                }
+            }
+        }
     }
 
     override fun onCleared() {
+        batchAuditJob?.cancel()
         shizukuManager.stopListening()
         super.onCleared()
     }
@@ -262,6 +389,18 @@ class PatchGuardViewModel(
         shizukuManager.openShizukuGuide()
     }
 
+    fun runLiveShizukuCheckForSelected() {
+        val app = _selectedApp.value ?: return
+        viewModelScope.launch {
+            _liveDiagState.value = LiveDiagUiState.Loading
+            val res = shizukuManager.inspectAppLive(app.packageName)
+            _liveDiagState.value = res.fold(
+                onSuccess = { LiveDiagUiState.Success(it) },
+                onFailure = { LiveDiagUiState.Error(it.localizedMessage ?: "Live check failed.") }
+            )
+        }
+    }
+
     fun runTerminalCommand(rawCommand: String) {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return
@@ -277,7 +416,8 @@ class PatchGuardViewModel(
                 val entry = DiagnosticTerminal.execute(
                     rawCommand = trimmed,
                     deviceProfile = _deviceProfile.value,
-                    shizukuStatus = shizukuManager.status.value
+                    shizukuStatus = shizukuManager.status.value,
+                    liveAppInspector = { pkg -> shizukuManager.inspectAppLive(pkg) }
                 )
                 _terminalEntries.value = _terminalEntries.value + entry
             } catch (e: CancellationException) {
@@ -330,6 +470,12 @@ class PatchGuardViewModel(
         runTerminalCommand("adb-script $packageName")
     }
 
+    fun openTerminalWithLiveCheck(packageName: String) {
+        _selectedApp.value = null
+        _activeTab.value = AppTab.TERMINAL
+        runTerminalCommand("live-check $packageName")
+    }
+
     fun refreshScan() {
         if (_isScanning.value) return
         viewModelScope.launch {
@@ -357,10 +503,9 @@ class PatchGuardViewModel(
             try {
                 val result = AppInspector.inspectApkFromUri(appContext, uri, _deviceProfile.value)
                 result.onSuccess { inspected ->
-                    val current = _importedApks.value.filterNot { it.packageName == inspected.packageName }
-                    _importedApks.value = listOf(inspected) + current
+                    importedApkRepository.saveImportedApk(inspected)
                     openAppDetail(inspected)
-                    _statusMessage.value = "Inspected APK: ${inspected.appName} (v${inspected.versionName})"
+                    _statusMessage.value = "Inspected & saved APK: ${inspected.appName} (v${inspected.versionName})"
                 }.onFailure { err ->
                     _statusMessage.value = err.localizedMessage ?: "Could not inspect selected APK."
                 }
@@ -370,22 +515,35 @@ class PatchGuardViewModel(
         }
     }
 
+    fun removeImportedApk(packageName: String) {
+        viewModelScope.launch {
+            importedApkRepository.deleteImportedApk(packageName)
+            if (_selectedApp.value?.packageName == packageName) {
+                _selectedApp.value = null
+            }
+            _statusMessage.value = "Removed imported APK record"
+        }
+    }
+
     fun openAppDetail(app: InspectedApp) {
         _selectedApp.value = app
+        _liveDiagState.value = LiveDiagUiState.Idle
         val cached = savedProfiles.value.firstOrNull { it.packageName == app.packageName }
         _auditState.value = if (cached != null) AuditUiState.Success(cached) else AuditUiState.Idle
     }
 
     fun openProfileReport(report: AiAuditReport) {
+        _liveDiagState.value = LiveDiagUiState.Idle
         val matchedApp = allApps.value.firstOrNull { it.packageName == report.packageName }
         if (matchedApp != null) {
             _selectedApp.value = matchedApp
             _auditState.value = AuditUiState.Success(report)
         } else {
+            val item = profileItems.value.firstOrNull { it.report.packageName == report.packageName }
             val placeholder = InspectedApp(
                 packageName = report.packageName,
                 appName = report.appName,
-                versionName = "Saved Profile",
+                versionName = item?.versionName ?: "Saved Profile",
                 versionCode = 0L,
                 targetSdk = _deviceProfile.value.sdkInt,
                 minSdk = 24,
@@ -406,7 +564,11 @@ class PatchGuardViewModel(
                 },
                 staticFindings = report.riskFlags,
                 abiCompatible = true,
-                installerPackage = "Synced Cloud Profile"
+                installerPackage = if (item?.syncStatus == ProfileSyncStatus.SYNCED) {
+                    "Synced Cloud Profile"
+                } else {
+                    "Local Audit Profile"
+                }
             )
             _selectedApp.value = placeholder
             _auditState.value = AuditUiState.Success(report)
@@ -415,6 +577,138 @@ class PatchGuardViewModel(
 
     fun closeAppDetail() {
         _selectedApp.value = null
+        _liveDiagState.value = LiveDiagUiState.Idle
+    }
+
+    fun startBatchAudit(onlyNeedsReview: Boolean = false) {
+        if (_batchAuditState.value.isRunning) return
+        val existingPkgs = savedProfiles.value.map { it.packageName }.toSet()
+        val candidates = allApps.value
+            .filter { app -> !onlyNeedsReview || app.riskLevel != RiskLevel.SAFE }
+            .filter { app -> app.packageName !in existingPkgs }
+            .take(8)
+
+        if (candidates.isEmpty()) {
+            _statusMessage.value = if (onlyNeedsReview) {
+                "All apps needing review already have saved AI audits."
+            } else {
+                "No unaudited apps remaining in the current scan."
+            }
+            return
+        }
+
+        val device = _deviceProfile.value
+        val deviceSummary = "${device.displayName} (API ${device.sdkInt})"
+        batchAuditJob?.cancel()
+        batchAuditJob = viewModelScope.launch {
+            var completed = 0
+            var failed = 0
+            var lastErr: String? = null
+            _batchAuditState.value = BatchAuditState(
+                isRunning = true,
+                totalCount = candidates.size,
+                completedCount = 0,
+                failedCount = 0,
+                currentAppName = candidates.first().appName
+            )
+            try {
+                for (app in candidates) {
+                    _batchAuditState.value = _batchAuditState.value.copy(
+                        currentAppName = app.appName,
+                        completedCount = completed,
+                        failedCount = failed
+                    )
+                    try {
+                        val report = aiRepository.generateAuditReport(
+                            app = app,
+                            device = device,
+                            onStatus = {}
+                        )
+                        localProfileRepository.saveReport(
+                            report = report,
+                            versionName = app.versionName,
+                            deviceSummary = deviceSummary
+                        )
+                        if (isCloudSignedIn) {
+                            cloudRepository.saveProfile(
+                                report = report,
+                                versionName = app.versionName,
+                                deviceSummary = deviceSummary
+                            )
+                        }
+                        completed++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed++
+                        lastErr = e.localizedMessage ?: "Audit failed for ${app.appName}"
+                        Log.w(TAG, "Batch audit error for ${app.packageName}", e)
+                    }
+                    _batchAuditState.value = _batchAuditState.value.copy(
+                        completedCount = completed,
+                        failedCount = failed,
+                        lastError = lastErr
+                    )
+                    delay(450L)
+                }
+                _statusMessage.value = "Batch audit finished: $completed saved" +
+                    if (failed > 0) ", $failed failed" else ""
+            } catch (_: CancellationException) {
+                _statusMessage.value = "Batch audit paused ($completed of ${candidates.size} saved)"
+            } finally {
+                _batchAuditState.value = BatchAuditState(
+                    isRunning = false,
+                    totalCount = candidates.size,
+                    completedCount = completed,
+                    failedCount = failed,
+                    lastError = lastErr
+                )
+            }
+        }
+    }
+
+    fun cancelBatchAudit() {
+        batchAuditJob?.cancel()
+        batchAuditJob = null
+    }
+
+    fun syncLocalProfilesToCloud(silentIfEmpty: Boolean = false) {
+        if (!isCloudSignedIn) {
+            if (!silentIfEmpty) {
+                _statusMessage.value = "Sign in with Google first to sync local reports to the cloud."
+            }
+            return
+        }
+        if (_isSyncingCloud.value) return
+        viewModelScope.launch {
+            _isSyncingCloud.value = true
+            try {
+                val local = localProfileRepository.allLocalRecords.first()
+                val cloudByPkg = cloudProfiles.value.associateBy { it.packageName }
+                val unsynced = local.filter { rec ->
+                    val existing = cloudByPkg[rec.report.packageName]
+                    existing == null || rec.report.generatedAtMillis > existing.generatedAtMillis + 5_000L
+                }
+                if (unsynced.isEmpty()) {
+                    if (!silentIfEmpty) _statusMessage.value = "All local profiles are already synced."
+                    return@launch
+                }
+                var synced = 0
+                var failed = 0
+                unsynced.forEach { rec ->
+                    val res = cloudRepository.saveProfile(
+                        report = rec.report,
+                        versionName = rec.versionName,
+                        deviceSummary = rec.deviceSummary
+                    )
+                    if (res.isSuccess) synced++ else failed++
+                }
+                _statusMessage.value = "Synced $synced local report(s) to Cloud Firestore" +
+                    if (failed > 0) " ($failed failed)" else ""
+            } finally {
+                _isSyncingCloud.value = false
+            }
+        }
     }
 
     fun runAiAuditForSelected() {
@@ -431,13 +725,11 @@ class PatchGuardViewModel(
                     }
                 )
                 val deviceSummary = "${device.displayName} (API ${device.sdkInt})"
-                // Save to local Room cache immediately
                 localProfileRepository.saveReport(
                     report = report,
                     versionName = app.versionName,
                     deviceSummary = deviceSummary
                 )
-                // Sync to Cloud Firestore only when signed in with Google
                 val cloudStatus = if (isCloudSignedIn) {
                     val res = cloudRepository.saveProfile(
                         report = report,
@@ -566,14 +858,39 @@ class PatchGuardViewModel(
         }
     }
 
-    fun requestExportSpec(appName: String, specJson: String) {
-        val safeName = appName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "app" }
-        _pendingExportSpec.value = ("patchguard_${safeName}_spec.json" to specJson)
+    fun requestExportJson(appName: String, specJson: String) {
+        _pendingExport.value = ReportExporter.formatJsonSpec(appName, specJson)
     }
 
-    fun consumePendingExport(): Pair<String, String>? {
-        val current = _pendingExportSpec.value
-        _pendingExportSpec.value = null
+    fun requestExportMarkdown(
+        report: AiAuditReport,
+        versionName: String,
+        previousSnapshot: AuditSnapshot? = null
+    ) {
+        _pendingExport.value = ReportExporter.formatMarkdownReport(
+            report = report,
+            versionName = versionName,
+            deviceProfile = _deviceProfile.value,
+            previousSnapshot = previousSnapshot
+        )
+    }
+
+    fun requestExportShellScript(
+        appName: String,
+        packageName: String,
+        report: AiAuditReport? = null
+    ) {
+        _pendingExport.value = ReportExporter.formatShellScript(
+            appName = appName,
+            packageName = packageName,
+            deviceProfile = _deviceProfile.value,
+            report = report
+        )
+    }
+
+    fun consumePendingExport(): ExportRequest? {
+        val current = _pendingExport.value
+        _pendingExport.value = null
         return current
     }
 

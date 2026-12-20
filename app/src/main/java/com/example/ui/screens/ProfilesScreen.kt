@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,12 +16,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,24 +44,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AiAuditReport
+import com.example.model.ProfileListItem
+import com.example.model.ProfileSyncStatus
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.CautionAmber
+import com.example.ui.theme.CautionAmberContainer
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanContainer
 import com.example.ui.theme.VoltLime
+import com.example.ui.theme.VoltLimeContainer
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
 fun ProfilesScreen(
-    profiles: List<AiAuditReport>,
+    profileItems: List<ProfileListItem>,
     isCloudSignedIn: Boolean,
+    localOnlyCount: Int,
+    isSyncingCloud: Boolean,
     onSignInClick: () -> Unit,
+    onSyncLocalToCloud: () -> Unit,
     onOpenProfile: (AiAuditReport) -> Unit,
-    onExportSpec: (String, String) -> Unit,
+    onExportJson: (String, String) -> Unit,
+    onExportMarkdown: (ProfileListItem) -> Unit,
+    onExportScript: (ProfileListItem) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onBrowseAppsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val syncedCount = profileItems.count { it.syncStatus == ProfileSyncStatus.SYNCED }
+
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -71,9 +90,9 @@ fun ProfilesScreen(
                 )
                 Text(
                     text = if (isCloudSignedIn) {
-                        "${profiles.size} cloud-synced optimization report(s)"
+                        "$syncedCount synced • $localOnlyCount local-only"
                     } else {
-                        "${profiles.size} locally saved report(s)"
+                        "${profileItems.size} locally saved report(s)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -87,12 +106,74 @@ fun ProfilesScreen(
                         .height(48.dp)
                         .testTag("profiles_sign_in_button")
                 ) {
-                    Text("Sync")
+                    Text("Sign in")
                 }
             }
         }
 
-        if (profiles.isEmpty()) {
+        // One-tap local-to-cloud backfill banner when signed in with unsynced local reports
+        if (isCloudSignedIn && localOnlyCount > 0) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("profiles_backfill_banner"),
+                color = CautionAmberContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .border(
+                            width = 1.dp,
+                            color = CautionAmber.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudUpload,
+                        contentDescription = null,
+                        tint = CautionAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "$localOnlyCount local report(s) pending backup",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Upload offline audits to Cloud Firestore.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onSyncLocalToCloud,
+                        enabled = !isSyncingCloud,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("profiles_sync_now_button")
+                    ) {
+                        if (isSyncingCloud) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text("Sync Now", maxLines = 1)
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        if (profileItems.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -136,12 +217,14 @@ fun ProfilesScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(profiles, key = { it.packageName }) { profile ->
+                items(profileItems, key = { it.report.packageName }) { item ->
                     ProfileCard(
-                        profile = profile,
-                        onOpen = { onOpenProfile(profile) },
-                        onExport = { onExportSpec(profile.appName, profile.configSpecJson) },
-                        onDelete = { onDeleteProfile(profile.packageName) }
+                        item = item,
+                        onOpen = { onOpenProfile(item.report) },
+                        onExportJson = { onExportJson(item.report.appName, item.report.configSpecJson) },
+                        onExportMarkdown = { onExportMarkdown(item) },
+                        onExportScript = { onExportScript(item) },
+                        onDelete = { onDeleteProfile(item.report.packageName) }
                     )
                 }
             }
@@ -151,13 +234,17 @@ fun ProfilesScreen(
 
 @Composable
 private fun ProfileCard(
-    profile: AiAuditReport,
+    item: ProfileListItem,
     onOpen: () -> Unit,
-    onExport: () -> Unit,
+    onExportJson: () -> Unit,
+    onExportMarkdown: () -> Unit,
+    onExportScript: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val profile = item.report
     val dateLabel = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
         .format(Date(profile.generatedAtMillis))
+    val isSynced = item.syncStatus == ProfileSyncStatus.SYNCED
 
     Surface(
         modifier = Modifier
@@ -191,7 +278,7 @@ private fun ProfileCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = profile.packageName,
+                        text = "${profile.packageName} • v${item.versionName}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -205,19 +292,43 @@ private fun ProfileCard(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(
+                    text = item.syncStatus.label,
+                    tint = if (isSynced) VoltLime else ElectricCyan,
+                    containerColor = if (isSynced) VoltLimeContainer else ElectricCyanContainer
+                )
                 StatusPill(
                     text = profile.safetyVerdict,
                     tint = ElectricCyan,
                     containerColor = ElectricCyanContainer
                 )
-                Text(
-                    text = dateLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
+                if (item.historyCount > 1) {
+                    StatusPill(
+                        text = "${item.historyCount} snapshots",
+                        tint = CautionAmber,
+                        containerColor = CautionAmberContainer
+                    )
+                }
+                if (isSynced) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDone,
+                        contentDescription = "Synced to Cloud Firestore",
+                        tint = VoltLime,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
+
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             if (profile.executiveSummary.isNotBlank()) {
                 Text(
@@ -234,20 +345,48 @@ private fun ProfileCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onExport,
-                    shape = RoundedCornerShape(12.dp),
+                Row(
                     modifier = Modifier
-                        .height(48.dp)
-                        .testTag("export_profile_${profile.packageName}")
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Export JSON")
+                    OutlinedButton(
+                        onClick = onExportJson,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_profile_${profile.packageName}")
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("JSON", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onExportMarkdown,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_md_${profile.packageName}")
+                    ) {
+                        Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(".md", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onExportScript,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_sh_${profile.packageName}")
+                    ) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(".sh", maxLines = 1)
+                    }
                 }
                 IconButton(
                     onClick = onDelete,
